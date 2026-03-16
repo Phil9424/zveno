@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Слабое звено — Лобби</title>
+    <meta name="description" content="Онлайн-игра Слабое звено. Создай или присоединись к игре.">
+    <link rel="stylesheet" href="/static/css/style.css">
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+    <div id="app">
+        <div class="lobby-container">
+            <header class="lobby-header">
+                <h1>Слабое звено</h1>
+                <p>Создайте игру или присоединитесь к существующей</p>
+            </header>
+
+            <div class="lobby-grid">
+                <!-- Левая колонка — Список игр -->
+                <div class="card">
+                    <h2 style="margin-bottom: 20px; font-size: 18px; font-weight: 700;">🎮 Доступные игры</h2>
+                    <button class="btn btn-ghost btn-sm" @click="refreshGames" style="margin-bottom: 16px;">🔄 Обновить</button>
+
+                    <div v-if="gamesList.length === 0" style="text-align:center; padding: 40px 0; color: var(--text-dim);">
+                        <p style="font-size: 40px; margin-bottom: 12px;">🎯</p>
+                        <p>Пока нет игр. Создайте первую!</p>
+                    </div>
+
+                    <div class="game-list">
+                        <div class="game-item" v-for="g in gamesList" :key="g.id" @click="selectGame(g)">
+                            <div>
+                                <div class="game-name">[[ g.name ]]</div>
+                                <div class="game-info">
+                                    <span>[[ g.players ]]/[[ g.max_players ]] игроков</span>
+                                    <span class="badge" :class="{'badge-lobby': g.state === 'lobby', 'badge-live': g.state === 'round', 'badge-final': g.state === 'final'}">
+                                        [[ g.state === 'lobby' ? 'Ожидание' : g.state === 'final' ? 'Финал' : 'Идёт игра' ]]
+                                    </span>
+                                </div>
+                            </div>
+                            <div v-if="g.has_password" class="lock-icon">🔒</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Правая колонка — Создание/Вход -->
+                <div>
+                    <!-- Вход в существующую -->
+                    <div class="card" v-if="selectedGame" style="margin-bottom: 24px;">
+                        <h2 style="margin-bottom: 20px; font-size: 18px; font-weight: 700;">🚪 Войти в «[[ selectedGame.name ]]»</h2>
+                        <div class="form-group">
+                            <label>Ваше имя</label>
+                            <input type="text" v-model="joinName" placeholder="Введите имя" maxlength="20">
+                        </div>
+                        <div class="form-group" v-if="selectedGame.has_password">
+                            <label>Пароль</label>
+                            <input type="password" v-model="joinPassword" placeholder="Пароль игры">
+                        </div>
+                        <div class="form-group">
+                            <label>Токен (для переподключения)</label>
+                            <input type="text" v-model="joinToken" placeholder="Оставьте пустым, если впервые">
+                        </div>
+                        <div style="display: flex; gap: 12px;">
+                            <button class="btn btn-primary btn-lg" @click="joinGame" :disabled="!joinName">Войти как игрок</button>
+                            <button class="btn btn-ghost" @click="selectedGame = null">Отмена</button>
+                        </div>
+                    </div>
+
+                    <!-- Переподключение ведущего -->
+                    <div class="card" style="margin-bottom: 24px;">
+                        <h2 style="margin-bottom: 20px; font-size: 18px; font-weight: 700;">🔄 Переподключение ведущего</h2>
+                        <div class="form-group">
+                            <label>ID игры</label>
+                            <input type="text" v-model="reconnectGameId" placeholder="Введите ID">
+                        </div>
+                        <div class="form-group">
+                            <label>Токен ведущего</label>
+                            <input type="text" v-model="reconnectHostToken" placeholder="Токен">
+                        </div>
+                        <button class="btn btn-blue" @click="hostReconnect" :disabled="!reconnectGameId || !reconnectHostToken">Переподключиться</button>
+                    </div>
+
+                    <!-- Создание игры -->
+                    <div class="card">
+                        <h2 style="margin-bottom: 20px; font-size: 18px; font-weight: 700;">✨ Создать новую игру</h2>
+                        <div class="form-group">
+                            <label>Название игры</label>
+                            <input type="text" v-model="createName" placeholder="Моя игра" maxlength="30">
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>Пароль (опционально)</label>
+                                <input type="text" v-model="createPassword" placeholder="Без пароля">
+                            </div>
+                            <div class="form-group">
+                                <label>Набор вопросов</label>
+                                <select v-model="createQuestionsFile">
+                                    <option v-for="f in questionFiles" :key="f" :value="f">[[ f ]]</option>
+                                </select>
+                            </div>
+                        </div>
+                        <button class="btn btn-primary btn-xl" @click="createGame" :disabled="!createName" style="width: 100%;">
+                            🎬 Создать игру (как ведущий)
+                        </button>
+                    </div>
+
+                    <!-- Ссылка на редактор -->
+                    <a href="/editor" class="btn btn-ghost" style="margin-top: 16px; display: block; text-align: center; text-decoration: none;">
+                        📝 Редактор вопросов
+                    </a>
+                </div>
+            </div>
+
+            <!-- Ошибки -->
+            <div class="notification-container" v-if="error">
+                <div class="notification error" @click="error = ''">❌ [[ error ]]</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+    const { createApp } = Vue;
+    createApp({
+        delimiters: ['[[', ']]'],
+        data() {
+            return {
+                socket: null,
+                gamesList: [],
+                questionFiles: [],
+                selectedGame: null,
+                error: '',
+                // Join
+                joinName: '',
+                joinPassword: '',
+                joinToken: '',
+                // Create
+                createName: '',
+                createPassword: '',
+                createQuestionsFile: 'sample.json',
+                // Reconnect host
+                reconnectGameId: '',
+                reconnectHostToken: '',
+            };
+        },
+        mounted() {
+            this.socket = io();
+            this.refreshGames();
+            this.loadQuestionFiles();
+
+            this.socket.on('game_created', (data) => {
+                // Сохраняем токен и переходим в игру
+                sessionStorage.setItem('host_token_' + data.game_id, data.host_token);
+                sessionStorage.setItem('role', 'host');
+                window.location.href = '/game/' + data.game_id;
+            });
+
+            this.socket.on('joined', (data) => {
+                sessionStorage.setItem('player_token', data.token);
+                sessionStorage.setItem('player_slot', data.slot);
+                sessionStorage.setItem('role', 'player');
+                window.location.href = '/game/' + this.selectedGame.id;
+            });
+
+            this.socket.on('host_reconnected', (data) => {
+                sessionStorage.setItem('role', 'host');
+                window.location.href = '/game/' + data.game_id;
+            });
+
+            this.socket.on('error', (data) => {
+                this.error = data.message;
+                setTimeout(() => { this.error = ''; }, 5000);
+            });
+
+            this.socket.on('waiting_approval', (data) => {
+                this.error = '⏳ ' + data.message;
+            });
+        },
+        methods: {
+            async refreshGames() {
+                const res = await fetch('/api/games');
+                this.gamesList = await res.json();
+            },
+            async loadQuestionFiles() {
+                const res = await fetch('/api/questions');
+                this.questionFiles = await res.json();
+            },
+            selectGame(g) {
+                this.selectedGame = g;
+            },
+            createGame() {
+                this.socket.emit('create_game', {
+                    name: this.createName,
+                    password: this.createPassword,
+                    questions_file: this.createQuestionsFile,
+                });
+            },
+            joinGame() {
+                this.socket.emit('join_game', {
+                    game_id: this.selectedGame.id,
+                    name: this.joinName,
+                    password: this.joinPassword,
+                    token: this.joinToken,
+                });
+            },
+            hostReconnect() {
+                this.socket.emit('host_reconnect', {
+                    game_id: this.reconnectGameId,
+                    host_token: this.reconnectHostToken,
+                });
+            }
+        }
+    }).mount('#app');
+    </script>
+</body>
+</html>

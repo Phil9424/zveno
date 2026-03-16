@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Слабое звено — Игра</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+    <div id="app">
+        <!-- Connecting -->
+        <div v-if="!connected" class="connecting-screen">
+            <div class="spinner"></div>
+            <p>Подключение...</p>
+        </div>
+
+        <!-- Main Game -->
+        <div v-else class="game-container">
+
+            <!-- LEFT — Цепочка -->
+            <div class="chain-panel">
+                <div class="chain-title">Цепочка</div>
+                <div v-for="(val, i) in state.chain_values?.slice().reverse() || []" :key="i"
+                     class="chain-item"
+                     :class="{
+                         active: (state.chain_values.length - 1 - i) === state.chain_level - 1 && state.chain_level > 0,
+                         passed: (state.chain_values.length - 1 - i) < state.chain_level - 1
+                     }">
+                    [[ formatMoney(val) ]]
+                </div>
+            </div>
+
+            <!-- CENTER -->
+            <div class="center-area">
+                <!-- Round badge -->
+                <div style="text-align: center; padding-top: 8px;">
+                    <span class="round-badge" v-if="state.state === 'round' || state.state === 'round_end'">
+                        🎯 Раунд [[ state.current_round ]]
+                    </span>
+                    <span class="round-badge" v-else-if="state.state === 'final'" style="border-color: var(--accent-gold);">
+                        🏆 ФИНАЛ
+                    </span>
+                    <span class="round-badge" v-else-if="state.state === 'voting'" style="border-color: var(--accent-red);">
+                        🗳️ Голосование
+                    </span>
+                    <span class="round-badge" v-else>
+                        ⏳ [[ state.state === 'lobby' ? 'Ожидание' : state.state ]]
+                    </span>
+                </div>
+
+                <!-- Players ring -->
+                <div class="players-ring">
+                    <div v-for="p in state.players" :key="p.slot"
+                         class="player-card"
+                         :class="{
+                             current: p.is_current && state.state === 'round',
+                             disconnected: !p.connected,
+                             eliminated: !p.alive
+                         }">
+                        <div class="player-status" :class="p.ready ? 'ready' : 'not-ready'"></div>
+                        <div class="player-video">
+                            <video :id="'video-' + p.slot" autoplay playsinline
+                                   :muted="p.slot === mySlot"
+                                   v-show="!p.camera_off && hasVideo(p)"></video>
+                            <div class="no-video" v-show="p.camera_off || !hasVideo(p)">
+                                👤
+                            </div>
+                        </div>
+                        <div class="player-name">[[ p.name ]]</div>
+                        <div class="media-controls" v-if="p.slot !== mySlot">
+                            <input type="range" class="volume-slider" min="0" max="100" value="100"
+                                   @input="setVolume(p.sid, $event.target.value)" title="Громкость">
+                        </div>
+                        <div class="media-controls" v-if="p.slot === mySlot">
+                            <button class="media-btn" :class="{active: myMuted}" @click="toggleMute" title="Микрофон">
+                                [[ myMuted ? '🔇' : '🎤' ]]
+                            </button>
+                            <button class="media-btn" :class="{active: myCameraOff}" @click="toggleCamera" title="Камера">
+                                [[ myCameraOff ? '📷' : '🎥' ]]
+                            </button>
+                        </div>
+                        <!-- Vote badge -->
+                        <div class="player-vote-badge" v-if="showVoteBadges && p.vote !== null && p.vote !== undefined">
+                            ✗ [[ getPlayerName(p.vote) ]]
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Question area -->
+                <div class="question-area">
+
+                    <!-- LOBBY state -->
+                    <div v-if="state.state === 'lobby'" class="question-box">
+                        <p style="font-size: 48px; margin-bottom: 16px;">🎯</p>
+                        <h2 style="font-size: 24px; margin-bottom: 12px;">[[ state.name ]]</h2>
+                        <p style="color: var(--text-secondary); margin-bottom: 24px;">
+                            Ожидание игроков... ([[ alivePlayers.length ]]/[[ state.max_players || 9 ]])
+                        </p>
+                        <p v-if="isPlayer && !myReady" style="margin-bottom: 12px; color: var(--text-secondary);">
+                            Нажмите «Готов» когда будете готовы
+                        </p>
+                        <div class="host-controls">
+                            <button v-if="isPlayer" class="btn" :class="myReady ? 'btn-red' : 'btn-green'" @click="toggleReady">
+                                [[ myReady ? '❌ Не готов' : '✅ Готов' ]]
+                            </button>
+                            <button v-if="isHost" class="btn btn-primary btn-xl" @click="startRound">
+                                🚀 Начать раунд
+                            </button>
+                        </div>
+                        <!-- Host token display -->
+                        <div v-if="isHost" style="margin-top: 20px; padding: 12px; background: var(--bg-glass); border-radius: 8px; font-size: 12px; color: var(--text-dim);">
+                            ID игры: <strong style="color: var(--accent-blue);">[[ state.id ]]</strong> &nbsp;|&nbsp;
+                            Токен ведущего: <strong style="color: var(--accent-gold);">[[ state.host_token ]]</strong>
+                        </div>
+                    </div>
+
+                    <!-- ROUND state -->
+                    <div v-else-if="state.state === 'round'" class="question-box">
+                        <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 8px;">
+                            Отвечает: <strong style="color: var(--accent-orange);">[[ getCurrentPlayerName() ]]</strong>
+                        </p>
+                        <div class="question-text">[[ state.question ]]</div>
+                        <div v-if="isHost && state.answer" class="question-answer">
+                            💡 [[ state.answer ]]
+                        </div>
+                        <div class="host-controls" v-if="isHost">
+                            <button class="btn btn-gold btn-lg" @click="doBank">💰 БАНК</button>
+                            <button class="btn btn-green btn-lg" @click="doCorrect">✅ Правильно</button>
+                            <button class="btn btn-red btn-lg" @click="doWrong">❌ Неправильно</button>
+                            <button class="btn btn-ghost" @click="endRound">⏹️ Завершить раунд</button>
+                        </div>
+                    </div>
+
+                    <!-- ROUND END state -->
+                    <div v-else-if="state.state === 'round_end'" class="question-box">
+                        <h2 style="margin-bottom: 20px; color: var(--accent-orange);">Раунд [[ state.current_round ]] завершён</h2>
+                        <!-- Stats for host -->
+                        <div v-if="isHost && roundStats" class="stats-panel">
+                            <div style="margin-bottom: 16px; display: flex; gap: 16px; justify-content: center; flex-wrap: wrap;">
+                                <div class="badge badge-live" v-if="roundStats.most_banked">💰 Банкир: [[ roundStats.most_banked ]]</div>
+                                <div class="badge badge-lobby" v-if="roundStats.most_correct">🧠 Знаток: [[ roundStats.most_correct ]]</div>
+                                <div class="badge badge-final" v-if="roundStats.most_lost">💸 Потери: [[ roundStats.most_lost ]]</div>
+                            </div>
+                            <table class="stats-table">
+                                <thead>
+                                    <tr>
+                                        <th>Игрок</th>
+                                        <th>В банк</th>
+                                        <th>✅</th>
+                                        <th>❌</th>
+                                        <th>💸 Потери</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr v-for="ps in roundStats.players" :key="ps.slot">
+                                        <td>[[ ps.name ]]</td>
+                                        <td :class="{'stats-highlight': ps.banked > 0}">[[ formatMoney(ps.banked) ]]</td>
+                                        <td>[[ ps.correct ]]</td>
+                                        <td>[[ ps.wrong ]]</td>
+                                        <td style="color: var(--accent-red);">[[ formatMoney(ps.lost) ]]</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                            <!-- Fail details -->
+                            <div v-for="ps in roundStats.players" :key="'f'+ps.slot">
+                                <div v-if="ps.fails && ps.fails.length > 0" style="margin-top: 8px; font-size: 12px; color: var(--text-dim);">
+                                    <strong>[[ ps.name ]]</strong> провалил:
+                                    <span v-for="(f, fi) in ps.fails" :key="fi">
+                                        «[[ f.question?.substring(0, 40) ]]...» ([[ formatMoney(f.chain_value) ]])<span v-if="fi < ps.fails.length - 1">, </span>
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="host-controls" v-if="isHost" style="margin-top: 20px;">
+                            <button class="btn btn-red btn-lg" @click="startVoting">🗳️ Голосование</button>
+                            <button class="btn btn-primary btn-lg" @click="startRound">▶️ Следующий раунд</button>
+                        </div>
+                    </div>
+
+                    <!-- VOTING state -->
+                    <div v-else-if="state.state === 'voting'" class="question-box">
+                        <h2 style="margin-bottom: 16px; color: var(--accent-red);">🗳️ Голосование</h2>
+                        <p style="color: var(--text-secondary); margin-bottom: 8px;">
+                            [[ state.current_round === 1 ? 'Первый раунд — голосование необязательно' : 'Выберите слабое звено' ]]
+                        </p>
+                        <!-- Status -->
+                        <div style="margin-bottom: 16px;">
+                            <span v-for="p in alivePlayers" :key="p.slot"
+                                  style="margin: 0 6px; font-size: 13px;">
+                                [[ p.name ]]: <span :style="{color: p.vote !== null ? 'var(--accent-green)' : 'var(--text-dim)'}">
+                                    [[ p.vote !== null ? '✓' : '...' ]]
+                                </span>
+                            </span>
+                        </div>
+                        <div class="host-controls" v-if="isHost">
+                            <button class="btn btn-primary" @click="showVotes">👁️ Показать голоса</button>
+                            <button class="btn btn-ghost" @click="doRevote">🔄 Переголосование</button>
+                        </div>
+                    </div>
+
+                    <!-- VOTE RESULTS -->
+                    <div v-else-if="state.state === 'vote_results'" class="question-box">
+                        <h2 style="margin-bottom: 20px; color: var(--accent-red);">Результаты голосования</h2>
+                        <div v-for="(res, slot) in voteResults" :key="slot" style="margin-bottom: 10px; padding: 10px; background: var(--bg-glass); border-radius: 8px;">
+                            <strong>[[ res.name ]]</strong> — [[ res.votes ]] голос(ов)
+                            <span style="font-size: 12px; color: var(--text-secondary);"> (от: [[ res.voters.join(', ') ]])</span>
+                        </div>
+                        <div class="host-controls" v-if="isHost" style="margin-top: 20px;">
+                            <button class="btn btn-ghost" @click="doRevote">🔄 Переголосование</button>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                <button v-for="p in alivePlayers" :key="p.slot" class="btn btn-red btn-sm" @click="kickPlayer(p.slot)">
+                                    ❌ Выгнать [[ p.name ]]
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- FINAL state -->
+                    <div v-else-if="state.state === 'final'" class="question-box">
+                        <div class="final-container">
+                            <h2 style="color: var(--accent-gold); font-family: var(--font-display); font-size: 22px;">🏆 ФИНАЛ</h2>
+                            <div class="final-scoreboard">
+                                <div v-for="(slot, idx) in state.finalists" :key="slot" class="final-player"
+                                     :class="{'final-current-indicator': state.final_current === slot}">
+                                    <div class="final-player-name" :style="{color: state.final_current === slot ? 'var(--accent-orange)' : 'var(--text-primary)'}">
+                                        [[ getPlayerName(slot) ]]
+                                    </div>
+                                    <div class="final-score">
+                                        <div v-for="i in (state.final_scores[slot] || 0)" :key="'g'+i" class="final-dot goal">✓</div>
+                                        <div v-for="i in (state.final_misses[slot] || 0)" :key="'m'+i" class="final-dot miss">✗</div>
+                                    </div>
+                                    <div style="font-family: var(--font-display); font-size: 20px; margin-top: 8px; color: var(--accent-green);">
+                                        [[ state.final_scores[slot] || 0 ]] — [[ state.final_misses[slot] || 0 ]]
+                                    </div>
+                                </div>
+                            </div>
+                            <div style="margin-top: 12px;">
+                                <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 8px;">Отвечает:
+                                    <strong style="color: var(--accent-orange);">[[ getPlayerName(state.final_current) ]]</strong>
+                                </p>
+                                <div class="question-text">[[ state.question ]]</div>
+                                <div v-if="isHost && state.answer" class="question-answer">💡 [[ state.answer ]]</div>
+                            </div>
+                            <div class="host-controls" v-if="isHost">
+                                <button class="btn btn-green btn-lg" @click="finalCorrect">✅ Гол</button>
+                                <button class="btn btn-red btn-lg" @click="finalWrong">❌ Промах</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- GAME OVER -->
+                    <div v-else-if="state.state === 'game_over'" class="game-over-container">
+                        <p style="font-size: 60px; margin-bottom: 16px;">🏆</p>
+                        <div class="game-over-title">Победитель</div>
+                        <h2 style="font-size: 36px; margin-bottom: 20px;">[[ gameOverData?.winner ]]</h2>
+                        <div class="game-over-prize">[[ formatMoney(gameOverData?.total_bank || 0) ]]</div>
+                        <button class="btn btn-ghost" style="margin-top: 32px;" @click="goLobby">← В лобби</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- RIGHT — Банк и Таймер -->
+            <div class="bank-panel">
+                <div class="stat-block">
+                    <div class="stat-label">Время</div>
+                    <div class="stat-value timer" :class="{warning: timerDisplay <= 30}">[[ formatTimer(timerDisplay) ]]</div>
+                </div>
+                <div class="stat-block">
+                    <div class="stat-label">Банк раунда</div>
+                    <div class="stat-value money">[[ formatMoney(state.round_bank || 0) ]]</div>
+                </div>
+                <div class="stat-block">
+                    <div class="stat-label">Общий банк</div>
+                    <div class="stat-value money">[[ formatMoney(state.total_bank || 0) ]]</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- VOTING MODAL for players -->
+        <div class="modal-overlay" v-if="showVotingModal && isPlayer">
+            <div class="modal-content">
+                <div class="modal-title">Кто слабое звено?</div>
+                <div class="vote-options">
+                    <div v-for="p in votableTargets" :key="p.slot"
+                         class="vote-option" :class="{selected: myVote === p.slot}"
+                         @click="myVote = p.slot">
+                        <span style="font-size: 20px;">👤</span>
+                        <span>[[ p.name ]]</span>
+                    </div>
+                </div>
+                <button class="btn btn-red btn-lg" style="width: 100%; margin-top: 20px;" @click="castVote" :disabled="myVote === null">
+                    🗳️ Проголосовать
+                </button>
+                <button v-if="state.current_round === 1" class="btn btn-ghost" style="width: 100%; margin-top: 8px;" @click="showVotingModal = false">
+                    Пропустить
+                </button>
+            </div>
+        </div>
+
+        <!-- Notifications -->
+        <div class="notification-container">
+            <div v-for="(n, i) in notifications" :key="i" class="notification" :class="n.type" @click="notifications.splice(i, 1)">
+                [[ n.message ]]
+            </div>
+        </div>
+
+        <!-- Host: Join Requests -->
+        <div class="requests-panel" v-if="isHost && Object.keys(state.join_requests || {}).length > 0">
+            <div v-for="(req, reqId) in state.join_requests" :key="reqId" class="request-card">
+                <div class="request-name">📥 [[ req.name ]] хочет присоединиться</div>
+                <div class="request-actions">
+                    <button class="btn btn-green btn-sm" @click="approveJoin(reqId)">✅ Принять</button>
+                    <button class="btn btn-red btn-sm" @click="denyJoin(reqId)">❌ Отклонить</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Host: Kicked players -->
+        <div v-if="isHost && state.kicked_players && state.kicked_players.length > 0"
+             style="position: fixed; bottom: 16px; right: 16px; z-index: 900;">
+            <div class="card" style="padding: 14px; max-width: 280px;">
+                <div style="font-size: 13px; font-weight: 700; color: var(--text-secondary); margin-bottom: 8px;">Выбывшие</div>
+                <div v-for="kp in state.kicked_players" :key="kp.slot" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                    <span style="font-size: 13px;">[[ kp.name ]] (слот [[ kp.slot ]])</span>
+                    <button class="btn btn-ghost btn-sm" @click="restorePlayer(kp.slot)">🔙 Вернуть</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/js/webrtc.js"></script>
+    <script>
+    const GAME_ID = '{{ game_id }}';
+    const { createApp } = Vue;
+
+    createApp({
+        delimiters: ['[[', ']]'],
+        data() {
+            return {
+                socket: null,
+                connected: false,
+                state: {},
+                mySlot: null,
+                myToken: null,
+                isHost: false,
+                isPlayer: false,
+                notifications: [],
+                roundStats: null,
+                voteResults: {},
+                showVotingModal: false,
+                showVoteBadges: false,
+                myVote: null,
+                gameOverData: null,
+                timerDisplay: 150,
+                timerInterval: null,
+                // WebRTC
+                rtcManager: null,
+                remoteStreams: {},
+                localVideoActive: false,
+                localStream: null,
+                myMuted: false,
+                myCameraOff: false,
+            };
+        },
+        computed: {
+            alivePlayers() {
+                return (this.state.players || []).filter(p => p.alive);
+            },
+            votableTargets() {
+                return this.alivePlayers.filter(p => p.slot !== this.mySlot);
+            },
+            myReady() {
+                const me = (this.state.players || []).find(p => p.slot === this.mySlot);
+                return me ? me.ready : false;
+            }
+        },
+        mounted() {
+            this.isHost = sessionStorage.getItem('role') === 'host';
+            this.isPlayer = sessionStorage.getItem('role') === 'player';
+            this.mySlot = parseInt(sessionStorage.getItem('player_slot') || '-1');
+            this.myToken = sessionStorage.getItem('player_token') || '';
+
+            this.socket = io();
+
+            this.socket.on('connect', () => {
+                this.connected = true;
+                // Reconnect logic
+                if (this.isHost) {
+                    const hostToken = sessionStorage.getItem('host_token_' + GAME_ID);
+                    if (hostToken) {
+                        this.socket.emit('host_reconnect', { game_id: GAME_ID, host_token: hostToken });
+                    }
+                } else if (this.isPlayer && this.myToken) {
+                    this.socket.emit('join_game', {
+                        game_id: GAME_ID,
+                        name: 'reconnect',
+                        token: this.myToken,
+                    });
+                }
+            });
+
+            this.socket.on('game_state', (s) => {
+                this.state = s;
+                if (s.my_slot !== undefined) {
+                    this.mySlot = s.my_slot;
+                }
+                if (s.my_token) {
+                    this.myToken = s.my_token;
+                    sessionStorage.setItem('player_token', s.my_token);
+                }
+                // Update timer
+                if (s.state === 'round') {
+                    this.timerDisplay = Math.ceil(s.time_left || 0);
+                    this.startTimerCountdown();
+                } else {
+                    this.timerDisplay = s.time_left || 150;
+                    this.stopTimer();
+                }
+                // Init WebRTC connections
+                this.updateWebRTC();
+            });
+
+            this.socket.on('round_started', (d) => {
+                this.addNotification('🎯 Раунд ' + d.round + ' начался!', 'info');
+                this.roundStats = null;
+                this.showVoteBadges = false;
+            });
+
+            this.socket.on('round_stats', (s) => {
+                this.roundStats = s;
+            });
+
+            this.socket.on('voting_started', (d) => {
+                this.myVote = null;
+                this.showVoteBadges = false;
+                if (this.isPlayer) {
+                    this.showVotingModal = true;
+                }
+                this.addNotification(d.revote ? '🔄 Переголосование!' : '🗳️ Голосование началось!', 'warning');
+            });
+
+            this.socket.on('vote_results', (r) => {
+                this.voteResults = r;
+                this.showVoteBadges = true;
+            });
+
+            this.socket.on('all_voted', () => {
+                this.addNotification('✅ Все проголосовали', 'success');
+            });
+
+            this.socket.on('player_kicked', (d) => {
+                this.addNotification('❌ ' + d.name + ' покидает игру', 'error');
+                this.showVoteBadges = false;
+            });
+
+            this.socket.on('player_disconnected', (d) => {
+                if(d.sid) {
+                     const newStreams = Object.assign({}, this.remoteStreams);
+                     delete newStreams[d.sid];
+                     this.remoteStreams = newStreams;
+                }
+            });
+
+            this.socket.on('you_kicked', () => {
+                this.addNotification('Вы выбыли из игры', 'error');
+            });
+
+            this.socket.on('banked', (d) => {
+                this.addNotification('💰 БАНК! ' + this.formatMoney(d.amount), 'success');
+            });
+
+            this.socket.on('final_started', () => {
+                this.addNotification('🏆 ФИНАЛ!', 'info');
+            });
+
+            this.socket.on('game_over', (d) => {
+                this.gameOverData = d;
+                this.addNotification('🎉 Победитель: ' + d.winner + '! Приз: ' + this.formatMoney(d.total_bank), 'success');
+            });
+
+            this.socket.on('notification', (d) => {
+                this.addNotification(d.message, d.type || 'info');
+            });
+
+            this.socket.on('error', (d) => {
+                this.addNotification('❌ ' + d.message, 'error');
+            });
+
+            this.socket.on('joined', (d) => {
+                if (d.reconnected) {
+                    this.mySlot = d.slot;
+                    this.myToken = d.token;
+                    sessionStorage.setItem('player_slot', d.slot);
+                    sessionStorage.setItem('player_token', d.token);
+                    this.addNotification('🔄 Переподключение успешно!', 'success');
+                }
+            });
+
+            // WebRTC signals
+            this.socket.on('webrtc_offer', (d) => {
+                if (this.rtcManager) this.rtcManager.handleOffer(d.from_sid, d.offer);
+            });
+            this.socket.on('webrtc_answer', (d) => {
+                if (this.rtcManager) this.rtcManager.handleAnswer(d.from_sid, d.answer);
+            });
+            this.socket.on('webrtc_ice', (d) => {
+                if (this.rtcManager) this.rtcManager.handleIce(d.from_sid, d.candidate);
+            });
+        },
+        methods: {
+            formatMoney(val) {
+                if (!val && val !== 0) return '0 ₽';
+                return val.toLocaleString('ru-RU') + ' ₽';
+            },
+            formatTimer(sec) {
+                const m = Math.floor(sec / 60);
+                const s = sec % 60;
+                return m + ':' + String(s).padStart(2, '0');
+            },
+            startTimerCountdown() {
+                this.stopTimer();
+                this.timerInterval = setInterval(() => {
+                    if (this.timerDisplay > 0) {
+                        this.timerDisplay--;
+                    } else {
+                        this.stopTimer();
+                    }
+                }, 1000);
+            },
+            stopTimer() {
+                if (this.timerInterval) {
+                    clearInterval(this.timerInterval);
+                    this.timerInterval = null;
+                }
+            },
+            addNotification(message, type) {
+                this.notifications.push({ message, type });
+                setTimeout(() => {
+                    this.notifications.shift();
+                }, 4000);
+            },
+            getPlayerName(slot) {
+                const p = (this.state.players || []).find(pl => pl.slot === slot);
+                return p ? p.name : '?';
+            },
+            getCurrentPlayerName() {
+                return this.getPlayerName(this.state.current_player_slot);
+            },
+            goLobby() {
+                window.location.href = '/';
+            },
+
+            // Player actions
+            toggleReady() { this.socket.emit('player_ready', {}); },
+
+            // Host actions
+            startRound() { this.socket.emit('start_round', {}); },
+            doCorrect() { this.socket.emit('correct', {}); },
+            doWrong() { this.socket.emit('wrong', {}); },
+            doBank() { this.socket.emit('bank', {}); },
+            endRound() { this.socket.emit('end_round', {}); },
+            startVoting() { this.socket.emit('start_voting', {}); },
+            showVotes() { this.socket.emit('show_votes', {}); },
+            doRevote() { this.socket.emit('revote', {}); },
+            kickPlayer(slot) { this.socket.emit('kick_player', { slot }); },
+            finalCorrect() { this.socket.emit('final_correct', {}); },
+            finalWrong() { this.socket.emit('final_wrong', {}); },
+            approveJoin(reqId) { this.socket.emit('approve_join', { req_id: reqId }); },
+            denyJoin(reqId) { this.socket.emit('deny_join', { req_id: reqId }); },
+            restorePlayer(slot) { this.socket.emit('restore_player', { slot }); },
+
+            // Voting
+            castVote() {
+                if (this.myVote !== null) {
+                    this.socket.emit('cast_vote', { target_slot: this.myVote });
+                    this.showVotingModal = false;
+                }
+            },
+
+            // Media
+            toggleMute() {
+                this.myMuted = !this.myMuted;
+                this.socket.emit('toggle_mute', {});
+                if (this.localStream) {
+                    this.localStream.getAudioTracks().forEach(t => { t.enabled = !this.myMuted; });
+                }
+            },
+            toggleCamera() {
+                this.myCameraOff = !this.myCameraOff;
+                this.socket.emit('toggle_camera', {});
+                if (this.localStream) {
+                    this.localStream.getVideoTracks().forEach(t => { t.enabled = !this.myCameraOff; });
+                }
+            },
+            setVolume(sid, val) {
+                const players = this.state.players || [];
+                const p = players.find(pl => pl.sid === sid);
+                if (p) {
+                    const videoEl = document.getElementById('video-' + p.slot);
+                    if (videoEl) videoEl.volume = val / 100;
+                }
+            },
+
+            // WebRTC
+            hasVideo(p) {
+                if (p.slot === this.mySlot) {
+                    return this.localVideoActive;
+                }
+                return !!this.remoteStreams[p.sid];
+            },
+            async updateWebRTC() {
+                if (!this.rtcManager) {
+                    try {
+                        this.localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+                        // Show own video
+                        if (this.mySlot >= 0) {
+                            const myVideo = document.getElementById('video-' + this.mySlot);
+                            if (myVideo) {
+                                myVideo.srcObject = this.localStream;
+                                this.localVideoActive = true;
+                            }
+                        }
+                        this.rtcManager = new WebRTCManager(this.socket, this.localStream, (sid, stream) => {
+                            this.remoteStreams = Object.assign({}, this.remoteStreams, { [sid]: stream });
+                            // Bind to correct video element
+                            const players = this.state.players || [];
+                            const p = players.find(pl => pl.sid === sid);
+                            if (p) {
+                                this.$nextTick(() => {
+                                    const videoEl = document.getElementById('video-' + p.slot);
+                                    if (videoEl) {
+                                        videoEl.srcObject = stream;
+                                        // remote video should not be muted for us!
+                                        videoEl.muted = false;
+                                        videoEl.play().catch(e => console.warn('Политика автовоспроизведения:', e));
+                                    }
+                                });
+                            } else {
+                                // Это может быть поток ведущего
+                                this.$nextTick(() => {
+                                    let audioEl = document.getElementById('host-audio-' + sid);
+                                    if (!audioEl) {
+                                        audioEl = document.createElement('audio');
+                                        audioEl.id = 'host-audio-' + sid;
+                                        audioEl.autoplay = true;
+                                        document.body.appendChild(audioEl);
+                                    }
+                                    audioEl.srcObject = stream;
+                                });
+                            }
+                        });
+                    } catch(e) {
+                        console.warn('Camera/mic not available:', e);
+                        this.addNotification('⚠️ Камера/микрофон недоступны', 'warning');
+                    }
+                }
+                // Connect to other players
+                if (this.rtcManager && this.socket.id) {
+                    const players = this.state.players || [];
+                    for (const p of players) {
+                        if (p.sid && p.slot !== this.mySlot && p.connected) {
+                            // Чтобы избежать WebRTC Glare, заставляем сторону с "большим" sid инициировать звонок:
+                            if (this.isHost || this.socket.id > p.sid) {
+                                this.rtcManager.connectToPeer(p.sid);
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        beforeUnmount() {
+            this.stopTimer();
+            if (this.localStream) {
+                this.localStream.getTracks().forEach(t => t.stop());
+            }
+        }
+    }).mount('#app');
+    </script>
+</body>
+</html>

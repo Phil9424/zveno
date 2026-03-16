@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Слабое звено — Редактор вопросов</title>
+    <meta name="description" content="Редактор вопросов для игры Слабое звено">
+    <link rel="stylesheet" href="/static/css/style.css">
+    <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+    <div id="app">
+        <div class="editor-container">
+            <div class="editor-header">
+                <h1>📝 Редактор вопросов</h1>
+                <a href="/" class="btn btn-ghost">← В лобби</a>
+            </div>
+
+            <!-- Toolbar -->
+            <div class="editor-toolbar">
+                <select v-model="selectedFile" @change="loadFile" style="max-width: 250px;">
+                    <option value="">— Выберите файл —</option>
+                    <option v-for="f in files" :key="f" :value="f">[[ f ]]</option>
+                </select>
+                <button class="btn btn-primary btn-sm" @click="showNewFileDialog = true">➕ Новый файл</button>
+                <button class="btn btn-blue btn-sm" @click="saveFile" :disabled="!selectedFile">💾 Сохранить</button>
+                <button class="btn btn-ghost btn-sm" @click="downloadJSON" :disabled="!selectedFile">📥 Скачать JSON</button>
+                <label class="btn btn-ghost btn-sm" style="cursor: pointer;">
+                    📤 Загрузить JSON
+                    <input type="file" accept=".json" @change="uploadJSON" style="display: none;">
+                </label>
+                <button class="btn btn-red btn-sm" @click="deleteFile" :disabled="!selectedFile">🗑️ Удалить</button>
+            </div>
+
+            <!-- New file dialog -->
+            <div v-if="showNewFileDialog" class="card" style="margin-bottom: 20px; max-width: 400px;">
+                <div class="form-group">
+                    <label>Имя файла</label>
+                    <input type="text" v-model="newFileName" placeholder="my_questions" @keyup.enter="createNewFile">
+                </div>
+                <div style="display: flex; gap: 8px;">
+                    <button class="btn btn-primary btn-sm" @click="createNewFile">Создать</button>
+                    <button class="btn btn-ghost btn-sm" @click="showNewFileDialog = false">Отмена</button>
+                </div>
+            </div>
+
+            <!-- Title -->
+            <div v-if="data" class="card" style="margin-bottom: 24px;">
+                <div class="form-group">
+                    <label>Название набора</label>
+                    <input type="text" v-model="data.title" placeholder="Общие знания — Набор 1">
+                </div>
+            </div>
+
+            <!-- Tabs -->
+            <div v-if="data" class="tabs">
+                <button v-for="(r, ri) in data.rounds" :key="'r'+ri"
+                        class="tab" :class="{active: activeTab === 'round_' + ri}"
+                        @click="activeTab = 'round_' + ri">
+                    Раунд [[ r.round ]]
+                </button>
+                <button class="tab" :class="{active: activeTab === 'final'}" @click="activeTab = 'final'">
+                    🏆 Финал
+                </button>
+                <button class="tab" @click="addRound" style="color: var(--accent-green);">
+                    ➕
+                </button>
+            </div>
+
+            <!-- Round questions -->
+            <div v-if="data && activeTab.startsWith('round_')">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+                    <h3 style="font-size: 16px; font-weight: 700;">
+                        Раунд [[ currentRound.round ]] — [[ currentRound.questions.length ]] вопросов
+                    </h3>
+                    <div style="display: flex; gap: 8px;">
+                        <button class="btn btn-green btn-sm" @click="addQuestion('round')">➕ Добавить вопрос</button>
+                        <button class="btn btn-red btn-sm" @click="removeRound">🗑️ Удалить раунд</button>
+                    </div>
+                </div>
+
+                <div v-for="(q, qi) in currentRound.questions" :key="qi" class="question-card-edit">
+                    <div class="q-number">#[[ qi + 1 ]]</div>
+                    <div class="q-content">
+                        <div class="form-group" style="margin-bottom: 8px;">
+                            <input type="text" v-model="q.question" placeholder="Вопрос..." style="font-size: 15px;">
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <input type="text" v-model="q.answer" placeholder="Ответ..." style="color: var(--accent-green);">
+                        </div>
+                    </div>
+                    <div class="q-actions">
+                        <button class="btn btn-ghost btn-sm" @click="moveQuestion('round', qi, -1)" :disabled="qi === 0">↑</button>
+                        <button class="btn btn-ghost btn-sm" @click="moveQuestion('round', qi, 1)" :disabled="qi === currentRound.questions.length - 1">↓</button>
+                        <button class="btn btn-red btn-sm" @click="removeQuestion('round', qi)">✕</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Final questions -->
+            <div v-if="data && activeTab === 'final'">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+                    <h3 style="font-size: 16px; font-weight: 700;">
+                        Финальные вопросы — [[ data.final.length ]] шт.
+                    </h3>
+                    <button class="btn btn-green btn-sm" @click="addQuestion('final')">➕ Добавить вопрос</button>
+                </div>
+
+                <div v-for="(q, qi) in data.final" :key="qi" class="question-card-edit">
+                    <div class="q-number">#[[ qi + 1 ]]</div>
+                    <div class="q-content">
+                        <div class="form-group" style="margin-bottom: 8px;">
+                            <input type="text" v-model="q.question" placeholder="Вопрос..." style="font-size: 15px;">
+                        </div>
+                        <div class="form-row" style="margin-bottom: 0;">
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <input type="text" v-model="q.answer" placeholder="Ответ..." style="color: var(--accent-green);">
+                            </div>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <select v-model.number="q.difficulty">
+                                    <option :value="1">Лёгкий</option>
+                                    <option :value="2">Средний</option>
+                                    <option :value="3">Сложный</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="q-actions">
+                        <button class="btn btn-ghost btn-sm" @click="moveQuestion('final', qi, -1)" :disabled="qi === 0">↑</button>
+                        <button class="btn btn-ghost btn-sm" @click="moveQuestion('final', qi, 1)" :disabled="qi === data.final.length - 1">↓</button>
+                        <button class="btn btn-red btn-sm" @click="removeQuestion('final', qi)">✕</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Status -->
+            <div v-if="statusMsg" style="margin-top: 20px; text-align: center;">
+                <span class="badge" :class="statusType === 'success' ? 'badge-lobby' : 'badge-live'">
+                    [[ statusMsg ]]
+                </span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+    const { createApp } = Vue;
+    createApp({
+        delimiters: ['[[', ']]'],
+        data() {
+            return {
+                files: [],
+                selectedFile: '',
+                data: null,
+                activeTab: 'round_0',
+                showNewFileDialog: false,
+                newFileName: '',
+                statusMsg: '',
+                statusType: 'success',
+            };
+        },
+        computed: {
+            currentRound() {
+                if (!this.data || !this.activeTab.startsWith('round_')) return null;
+                const idx = parseInt(this.activeTab.split('_')[1]);
+                return this.data.rounds[idx] || null;
+            }
+        },
+        async mounted() {
+            await this.refreshFiles();
+        },
+        methods: {
+            async refreshFiles() {
+                const res = await fetch('/api/questions');
+                this.files = await res.json();
+            },
+            async loadFile() {
+                if (!this.selectedFile) { this.data = null; return; }
+                const res = await fetch('/api/questions/' + this.selectedFile);
+                this.data = await res.json();
+                this.activeTab = this.data.rounds?.length > 0 ? 'round_0' : 'final';
+                this.showStatus('Загружено: ' + this.selectedFile, 'success');
+            },
+            async saveFile() {
+                if (!this.selectedFile || !this.data) return;
+                await fetch('/api/questions/' + this.selectedFile, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(this.data)
+                });
+                this.showStatus('Сохранено!', 'success');
+            },
+            async deleteFile() {
+                if (!this.selectedFile) return;
+                if (!confirm('Удалить ' + this.selectedFile + '?')) return;
+                await fetch('/api/questions/' + this.selectedFile, { method: 'DELETE' });
+                this.selectedFile = '';
+                this.data = null;
+                await this.refreshFiles();
+                this.showStatus('Файл удалён', 'error');
+            },
+            async createNewFile() {
+                let name = this.newFileName.trim();
+                if (!name) return;
+                if (!name.endsWith('.json')) name += '.json';
+                this.data = {
+                    title: 'Новый набор',
+                    rounds: [{ round: 1, questions: [] }],
+                    final: []
+                };
+                this.selectedFile = name;
+                await this.saveFile();
+                await this.refreshFiles();
+                this.showNewFileDialog = false;
+                this.newFileName = '';
+                this.activeTab = 'round_0';
+            },
+            downloadJSON() {
+                if (!this.data) return;
+                const blob = new Blob([JSON.stringify(this.data, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = this.selectedFile || 'questions.json';
+                a.click();
+                URL.revokeObjectURL(url);
+            },
+            uploadJSON(event) {
+                const file = event.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        this.data = JSON.parse(e.target.result);
+                        if (!this.selectedFile) {
+                            this.selectedFile = file.name;
+                        }
+                        this.activeTab = this.data.rounds?.length > 0 ? 'round_0' : 'final';
+                        this.showStatus('JSON загружен! Не забудьте сохранить.', 'success');
+                    } catch(err) {
+                        this.showStatus('Ошибка парсинга JSON', 'error');
+                    }
+                };
+                reader.readAsText(file);
+                event.target.value = '';
+            },
+            addRound() {
+                if (!this.data) return;
+                const nextNum = this.data.rounds.length > 0
+                    ? Math.max(...this.data.rounds.map(r => r.round)) + 1
+                    : 1;
+                this.data.rounds.push({ round: nextNum, questions: [] });
+                this.activeTab = 'round_' + (this.data.rounds.length - 1);
+            },
+            removeRound() {
+                if (!this.currentRound) return;
+                const idx = parseInt(this.activeTab.split('_')[1]);
+                this.data.rounds.splice(idx, 1);
+                this.activeTab = this.data.rounds.length > 0 ? 'round_0' : 'final';
+            },
+            addQuestion(type) {
+                if (type === 'final') {
+                    this.data.final.push({ question: '', answer: '', difficulty: 1 });
+                } else {
+                    this.currentRound.questions.push({ question: '', answer: '' });
+                }
+            },
+            removeQuestion(type, idx) {
+                if (type === 'final') {
+                    this.data.final.splice(idx, 1);
+                } else {
+                    this.currentRound.questions.splice(idx, 1);
+                }
+            },
+            moveQuestion(type, idx, dir) {
+                const arr = type === 'final' ? this.data.final : this.currentRound.questions;
+                const newIdx = idx + dir;
+                if (newIdx < 0 || newIdx >= arr.length) return;
+                const tmp = arr[idx];
+                arr[idx] = arr[newIdx];
+                arr[newIdx] = tmp;
+                // Force reactivity
+                if (type === 'final') {
+                    this.data.final = [...arr];
+                } else {
+                    this.currentRound.questions = [...arr];
+                }
+            },
+            showStatus(msg, type) {
+                this.statusMsg = msg;
+                this.statusType = type;
+                setTimeout(() => { this.statusMsg = ''; }, 3000);
+            }
+        }
+    }).mount('#app');
+    </script>
+</body>
+</html>
